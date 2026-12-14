@@ -1,10 +1,10 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
 
-import 'package:nestback/utils/ai_request.dart';
+import 'package:aitest/ai_request.dart';
 
 /// package:http's Response() encodes a String body as latin1 by default; API
 /// responses are UTF-8, so build test responses explicitly.

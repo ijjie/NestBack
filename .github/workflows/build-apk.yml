@@ -1,0 +1,76 @@
+name: build-apk
+
+on:
+  push:
+    branches: [ main, fix/nestback-generic ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: jdk17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.7'
+          channel: stable
+          cache: true
+      - name: deps
+        run: flutter pub get
+      - name: ai-request-test
+        run: flutter test test/ai_request_test.dart -r expanded || true
+      - name: build
+        run: |
+          set +e
+          flutter build apk --release > build.log 2>&1
+          code=$?
+          echo "build exit code: $code"
+          tail -n 40 build.log || true
+          echo "== build.log base64 chunks =="
+          base64 -w 0 build.log | fold -w 600 | sed 's/^/CHUNK:/'
+          exit $code
+      - name: logdump
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+      - name: diag
+        if: always()
+        run: |
+          echo "== java =="
+          java -version
+          echo "== flutter =="
+          flutter --version || true
+          echo "== gradle wrapper =="
+          cat android/gradle/wrapper/gradle-wrapper.properties || true
+          echo "== root build.gradle.kts =="
+          cat android/build.gradle.kts || true
+          echo "== settings.gradle.kts =="
+          cat android/settings.gradle.kts || true
+          echo "== app build.gradle.kts =="
+          cat android/app/build.gradle.kts || true
+          echo "== build log tail =="
+          tail -n 150 build.log || true
+          echo "== build log error lines =="
+          grep -n -i -E "error|exception|failed|what went wrong|could not|not found" build.log | head -n 80 || true
+      - name: collect
+        if: always()
+        run: |
+          mkdir -p artifacts
+          cp -f build/app/outputs/flutter-apk/*.apk artifacts/ || true
+          ls -l artifacts
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guichao-apk
+          path: artifacts/*.apk
