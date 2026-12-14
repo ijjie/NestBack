@@ -12,6 +12,7 @@ import '../database/database.dart';
 
 class ImportExportService {
   final AppDatabase _db;
+  static const _uuid = Uuid();
   static const _version = '1.0';
   static const _appName = 'nestback';
 
@@ -125,39 +126,55 @@ class ImportExportService {
 
   Future<void> _importSpaces(Map<String, dynamic> data, String houseId,
       Map<String, String> idMapping, DateTime now) async {
-    final existingSpaces = await (_db.select(_db.spaces)
-          ..where((t) => t.houseId.equals(houseId)))
-        .get();
-    final processedNames = <String, String>{};
-    for (var s in existingSpaces) {
-      processedNames[s.name] = s.id;
-    }
-
     final spacesData = (data['spaces'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? [];
+    if (spacesData.isEmpty) return;
 
+    // 两趟导入，按 ID 而不是按名字：
+    // 1. 先把所有空间都分配新 ID，写进 idMapping；
+    // 2. 再逐个插入，此时 parentId 无论排在前还是后都能查到对应新 ID。
+    // 旧实现按名字去重 + 单趟插入，会出现两个问题：
+    // - 同名空间（例如两个父空间下各有一个“3-3”）被整支丢弃；
+    // - 父节点在导出数组里排在子节点后面时，parentId 映射为 null，子空间变成根节点。
+    final byOldId = <String, Map<String, dynamic>>{};
+    final orderedIds = <String>[];
     for (final s in spacesData) {
       final oldId = s['id'] as String;
-      final name = s['name'] as String;
-      final parentId = s['parentId'] as String?;
+      if (byOldId.containsKey(oldId)) continue;
+      byOldId[oldId] = s;
+      orderedIds.add(oldId);
+      idMapping[oldId] = _uuid.v4();
+    }
 
-      if (processedNames.containsKey(name)) {
-        idMapping[oldId] = processedNames[name]!;
-        continue;
-      }
-
-      final newId = const Uuid().v4();
-      idMapping[oldId] = newId;
-      processedNames[name] = newId;
+    for (final oldId in orderedIds) {
+      final s = byOldId[oldId]!;
+      final newId = idMapping[oldId]!;
 
       String? mappedParentId;
+      final parentId = s['parentId'] as String?;
       if (parentId != null) {
-        mappedParentId = idMapping[parentId];
+        // 父节点的旧 ID 在导出数据里存在时，第一趟已经建好映射。
+        final mapped = idMapping[parentId];
+        if (mapped != null) {
+          mappedParentId = mapped;
+        }
+        if (mappedParentId == null && !byOldId.containsKey(parentId)) {
+          // 父节点根本不在导出数据里（数据损坏或不完整的导出）：
+          // 退回按名字在已有空间里找同名的根级空间，找不到就作为根节点导入。
+          final existingRoots = await (_db.select(_db.spaces)
+                ..where((t) => t.houseId.equals(houseId) & t.parentId.isNull()))
+              .get();
+          final name = s['name'] as String;
+          mappedParentId = existingRoots
+              .where((e) => e.name == name)
+              .map((e) => e.id)
+              .firstOrNull;
+        }
       }
 
       await _db.into(_db.spaces).insert(SpacesCompanion.insert(
         id: newId,
         houseId: houseId,
-        name: name,
+        name: s['name'] as String,
         icon: Value(s['icon'] as String?),
         imagePath: Value(s['imagePath'] as String?),
         parentId: Value(mappedParentId),
