@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import '../../providers/ai_provider.dart';
 import '../../providers/category_provider.dart';
+import '../../utils/ai_request.dart';
 import '../../providers/space_provider.dart';
 import '../../providers/house_provider.dart';
 import '../../providers/item_provider.dart';
@@ -112,12 +113,8 @@ class _AiChatPageState extends State<AiChatPage> {
       final result = await _callChatLlm(text, imagePath);
       setState(() {
         _isProcessing = false;
-        if (result != null) {
-          _extractedResult = result;
-          _addAiMessage(_formatResultMessage(result));
-        } else {
-          _addAiMessage('抱歉，我没能理解你的描述。请尝试更详细地描述物品信息，例如名称、数量、分类等。');
-        }
+        _extractedResult = result;
+        _addAiMessage(_formatResultMessage(result));
       });
     } catch (e) {
       setState(() {
@@ -151,7 +148,7 @@ class _AiChatPageState extends State<AiChatPage> {
     return parts.join('\n');
   }
 
-  Future<VisionScanResult?> _callChatLlm(String userMessage, String? imagePath) async {
+  Future<VisionScanResult> _callChatLlm(String userMessage, String? imagePath) async {
     final aiProvider = context.read<AiProviderProvider>();
     final categoryProvider = context.read<CategoryProvider>();
     final hasImage = imagePath != null && imagePath.isNotEmpty;
@@ -277,61 +274,57 @@ class _AiChatPageState extends State<AiChatPage> {
       } catch (_) {}
     }
 
-    late String body;
-
+    // 视觉分支把图片预先编码好；文字分支只需要 system + user 两条消息。
+    String? base64Image;
     if (useVision) {
-      // 识图模型：发送文字+图片
-      final imageBytes = await File(imagePath).readAsBytes();
-      final base64Image = base64Encode(imageBytes);
-
-      body = jsonEncode({
-        'model': chatModel.modelId,
-        'messages': [
-          {'role': 'system', 'content': systemPrompt},
-          {
-            'role': 'user',
-            'content': [
-              if (userMessage.isNotEmpty)
-                {'type': 'text', 'text': userMessage}
-              else
-                {'type': 'text', 'text': '请识别图片中的物品'},
-              {
-                'type': 'image_url',
-                'image_url': {'url': 'data:image/jpeg;base64,$base64Image'},
-              },
-            ],
-          },
-        ],
-        'max_tokens': 1200,
-      });
-    } else {
-      // 聊天模型：只发送文字（图片作为封面，不发给AI）
-      body = jsonEncode({
-        'model': chatModel.modelId,
-        'messages': [
-          {'role': 'system', 'content': systemPrompt},
-          {'role': 'user', 'content': userMessage.isNotEmpty ? userMessage : '请识别图片中的物品'},
-        ],
-        'max_tokens': 1200,
-      });
+      final imageBytes = await File(imagePath!).readAsBytes();
+      base64Image = base64Encode(imageBytes);
     }
 
-    final response = await http.post(url, headers: headers, body: body).timeout(const Duration(seconds: 60));
+    // 输出额度、截断重试与失败判定统一交给 ai_request.dart 处理：
+    // 两个分支都从同一份 messages 出发，只在这里按是否带图拼装请求体。
+    final completion = await requestAiChatCompletion(
+      request: (budget) {
+        final messages = <Map<String, dynamic>>[
+          {'role': 'system', 'content': systemPrompt},
+          if (useVision)
+            {
+              'role': 'user',
+              'content': [
+                if (userMessage.isNotEmpty)
+                  {'type': 'text', 'text': userMessage}
+                else
+                  {'type': 'text', 'text': '请识别图片中的物品'},
+                {
+                  'type': 'image_url',
+                  'image_url': {'url': 'data:image/jpeg;base64,$base64Image'},
+                },
+              ],
+            }
+          else
+            {
+              'role': 'user',
+              'content': userMessage.isNotEmpty ? userMessage : '请识别图片中的物品',
+            },
+        ];
 
-    if (response.statusCode != 200) {
-      String errorMsg = 'HTTP ${response.statusCode}';
-      try {
-        final errorBody = jsonDecode(response.body) as Map<String, dynamic>;
-        final msg = errorBody['error']?['message'] ?? errorBody['message'] ?? '';
-        if (msg.isNotEmpty) errorMsg = msg;
-      } catch (_) {}
-      throw Exception(errorMsg);
+        return http.post(
+          url,
+          headers: headers,
+          body: jsonEncode(aiRequestBody(
+            model: chatModel.modelId,
+            messages: messages,
+            budget: budget,
+          )),
+        );
+      },
+    );
+
+    final result = _parseAiResponse(completion.content, userMessage, imagePath);
+    if (result == null) {
+      throw Exception('AI 返回的内容无法解析为物品信息，请重试或更换模型');
     }
-
-    final responseBody = jsonDecode(response.body) as Map<String, dynamic>;
-    final content = responseBody['choices']?[0]?['message']?['content'] as String? ?? '';
-
-    return _parseAiResponse(content, userMessage, imagePath);
+    return result;
   }
 
   VisionScanResult? _parseAiResponse(String content, String userMessage, String? imagePath) {

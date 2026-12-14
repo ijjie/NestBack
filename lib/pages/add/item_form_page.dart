@@ -16,6 +16,7 @@ import '../../providers/attribute_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/ai_provider.dart';
 import '../../database/database.dart';
+import '../../utils/ai_request.dart';
 import 'barcode_scanner_page.dart';
 import 'ai_vision_scan_page.dart';
 import 'ai_chat_page.dart';
@@ -789,51 +790,44 @@ class _ItemFormPageState extends State<ItemFormPage> {
           '}\n'
           '注意：若某字段无信息，其值应为null，不要返回"无品牌"、"无厂商"等文字，也不要返回空字符串。';
 
-      final body = jsonEncode({
-        'model': visionModel.modelId,
-        'messages': [
-          {
-            'role': 'user',
-            'content': [
-              {'type': 'text', 'text': prompt},
+      // 与识图页共用同一套额度/重试/失败判定逻辑，避免这里还留着 max_tokens: 500。
+      final completion = await requestAiChatCompletion(
+        request: (budget) => http.post(
+          url,
+          headers: headers,
+          body: jsonEncode(aiRequestBody(
+            model: visionModel.modelId,
+            messages: [
               {
-                'type': 'image_url',
-                'image_url': {'url': 'data:image/jpeg;base64,$base64Image'},
+                'role': 'user',
+                'content': [
+                  {'type': 'text', 'text': prompt},
+                  {
+                    'type': 'image_url',
+                    'image_url': {'url': 'data:image/jpeg;base64,$base64Image'},
+                  },
+                ],
               },
             ],
-          },
-        ],
-        'max_tokens': 500,
-      });
+            budget: budget,
+          )),
+        ),
+      );
 
-      final response = await http.post(url, headers: headers, body: body).timeout(const Duration(seconds: 60));
-
+      final result = _parseAiVisionResponse(completion.content, imagePath);
       if (dialogOpen && mounted) {
         dialogOpen = false;
         Navigator.pop(context);
       }
-
-      if (response.statusCode != 200) {
-        String errorMsg = 'HTTP ${response.statusCode}';
-        try {
-          final errorBody = jsonDecode(response.body) as Map<String, dynamic>;
-          final msg = errorBody['error']?['message'] ?? errorBody['message'] ?? '';
-          if (msg.isNotEmpty) errorMsg = msg;
-        } catch (_) {}
-        throw Exception(errorMsg);
+      if (result == null) {
+        throw Exception('AI 返回的内容无法解析为物品信息，请重试或更换识图模型');
       }
 
-      final responseBody = jsonDecode(response.body) as Map<String, dynamic>;
-      final content = responseBody['choices']?[0]?['message']?['content'] as String? ?? '';
-
-      final result = _parseAiVisionResponse(content, imagePath);
-      if (result != null && mounted) {
-        await _applyVisionResult(result);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('识别完成')),
-          );
-        }
+      await _applyVisionResult(result);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('识别完成')),
+        );
       }
     } catch (e) {
       if (dialogOpen && mounted) {

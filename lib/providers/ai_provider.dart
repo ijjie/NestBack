@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../database/database.dart';
+import '../utils/ai_request.dart';
 
 class AiProviderProvider extends ChangeNotifier {
   final AppDatabase _db;
@@ -665,27 +666,24 @@ class AiProviderProvider extends ChangeNotifier {
         } catch (_) {}
       }
 
-      final body = jsonEncode({
-        'model': modelId,
-        'messages': [
-          {'role': 'user', 'content': 'Hi'}
-        ],
-        'max_tokens': 5,
-      });
-
-      final response = await http.post(url, headers: headers, body: body).timeout(const Duration(seconds: 30));
-
-      if (response.statusCode == 200) {
-        return (true, '连接成功');
-      } else {
-        String errorMsg = 'HTTP ${response.statusCode}';
-        try {
-          final errorBody = jsonDecode(response.body) as Map<String, dynamic>;
-          final msg = errorBody['error']?['message'] ?? errorBody['message'] ?? '';
-          if (msg.isNotEmpty) errorMsg = msg;
-        } catch (_) {}
-        return (false, errorMsg);
-      }
+      // 用和正式请求相同的字段和判定逻辑做连通性检查。
+      await requestAiChatCompletion(
+        initialBudget: kAiConnectionTestBudget,
+        maxAttempts: 1,
+        timeout: const Duration(seconds: 30),
+        request: (budget) => http.post(
+          url,
+          headers: headers,
+          body: jsonEncode(aiRequestBody(
+            model: modelId,
+            messages: [
+              {'role': 'user', 'content': 'Hi'}
+            ],
+            budget: budget,
+          )),
+        ),
+      );
+      return (true, '连接成功');
     } catch (e) {
       return (false, '连接失败：$e');
     }

@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:http/http.dart' as http;
 import '../../providers/ai_provider.dart';
 import '../../providers/category_provider.dart';
+import '../../utils/ai_request.dart';
 import 'item_form_page.dart';
 
 class AiVisionScanPage extends StatefulWidget {
@@ -432,47 +433,45 @@ class _AiVisionScanPageState extends State<AiVisionScanPage> {
           '}\n'
           '注意：若某字段无信息，其值应为null，不要返回"无品牌"、"无厂商"等文字，也不要返回空字符串。';
 
-      final body = jsonEncode({
-        'model': visionModel.modelId,
-        'messages': [
-          {
-            'role': 'user',
-            'content': [
-              {'type': 'text', 'text': prompt},
+      // 输出额度、截断重试与失败判定统一交给 ai_request.dart 处理：
+      // 不再使用已弃用的 max_tokens，也不会因为解析失败而静默什么都不做。
+      final completion = await requestAiChatCompletion(
+        request: (budget) => http.post(
+          url,
+          headers: headers,
+          body: jsonEncode(aiRequestBody(
+            model: visionModel.modelId,
+            messages: [
               {
-                'type': 'image_url',
-                'image_url': {'url': 'data:image/jpeg;base64,$base64Image'},
+                'role': 'user',
+                'content': [
+                  {'type': 'text', 'text': prompt},
+                  {
+                    'type': 'image_url',
+                    'image_url': {'url': 'data:image/jpeg;base64,$base64Image'},
+                  },
+                ],
               },
             ],
-          },
-        ],
-        'max_tokens': 500,
-      });
-
-      final response = await http.post(url, headers: headers, body: body).timeout(const Duration(seconds: 60));
-
-      if (response.statusCode != 200) {
-        String errorMsg = 'HTTP ${response.statusCode}';
-        try {
-          final errorBody = jsonDecode(response.body) as Map<String, dynamic>;
-          final msg = errorBody['error']?['message'] ?? errorBody['message'] ?? '';
-          if (msg.isNotEmpty) errorMsg = msg;
-        } catch (_) {}
-        throw Exception(errorMsg);
-      }
-
-      final responseBody = jsonDecode(response.body) as Map<String, dynamic>;
-      final content = responseBody['choices']?[0]?['message']?['content'] as String? ?? '';
+            budget: budget,
+          )),
+        ),
+      );
 
       // 解析 AI 返回的 JSON
-      final result = _parseAiResponse(content);
+      final result = _parseAiResponse(completion.content);
+      if (result == null) {
+        throw Exception('AI 返回的内容无法解析为物品信息，请重试或更换识图模型');
+      }
 
-      setState(() {
-        _isProcessing = false;
-        _statusText = '';
-      });
+      if (mounted) {
+        setState(() {
+          _isProcessing = false;
+          _statusText = '';
+        });
+      }
 
-      if (result != null && mounted) {
+      if (mounted) {
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(
