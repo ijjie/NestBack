@@ -1,9 +1,15 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
 
 import 'package:nestback/utils/ai_request.dart';
+
+/// package:http's Response() encodes a String body as latin1 by default; API
+/// responses are UTF-8, so build test responses explicitly.
+http.Response _json(String body, int status) =>
+    http.Response.bytes(Uint8List.fromList(utf8.encode(body)), status);
 
 String _okBody(String content, {String finishReason = 'stop'}) => jsonEncode({
       'choices': [
@@ -45,7 +51,7 @@ void main() {
       final result = await requestAiChatCompletion(
         request: (budget) async {
           seen.add(budget);
-          return http.Response(_okBody('{"name":"牛奶"}'), 200);
+          return _json(_okBody('{"name":"牛奶"}'), 200);
         },
       );
       expect(result.content, '{"name":"牛奶"}');
@@ -59,12 +65,12 @@ void main() {
         request: (budget) async {
           seen.add(budget);
           if (seen.length == 1) {
-            return http.Response(
+            return _json(
               _okBody('', finishReason: 'length'),
               200,
             );
           }
-          return http.Response(_okBody('{"name":"牛奶"}'), 200);
+          return _json(_okBody('{"name":"牛奶"}'), 200);
         },
       );
       expect(seen, [kAiRequestDefaultBudget, kAiRequestDefaultBudget * 2]);
@@ -77,9 +83,9 @@ void main() {
         request: (budget) async {
           seen.add(budget);
           if (seen.length == 1) {
-            return http.Response(_okBody('   '), 200);
+            return _json(_okBody('   '), 200);
           }
-          return http.Response(_okBody('{"name":"面包"}'), 200);
+          return _json(_okBody('{"name":"面包"}'), 200);
         },
       );
       expect(seen.length, 2);
@@ -90,7 +96,7 @@ void main() {
       await expectLater(
         requestAiChatCompletion(
           request: (budget) async =>
-              http.Response(_okBody('', finishReason: 'length'), 200),
+              _json(_okBody('', finishReason: 'length'), 200),
         ),
         throwsA(
           isA<AiResponseException>()
@@ -103,7 +109,7 @@ void main() {
     test('throws a readable error when content is empty twice', () async {
       await expectLater(
         requestAiChatCompletion(
-          request: (budget) async => http.Response(_okBody(''), 200),
+          request: (budget) async => _json(_okBody(''), 200),
         ),
         throwsA(
           isA<AiResponseException>()
@@ -118,7 +124,7 @@ void main() {
         requestAiChatCompletion(
           request: (budget) async {
             calls++;
-            return http.Response(
+            return _json(
               jsonEncode({
                 'error': {'message': 'invalid api key'}
               }),
@@ -140,7 +146,7 @@ void main() {
     test('handles a non-JSON 200 body without a LateInitializationError', () async {
       await expectLater(
         requestAiChatCompletion(
-          request: (budget) async => http.Response('<html>bad gateway</html>', 200),
+          request: (budget) async => _json('<html>bad gateway</html>', 200),
         ),
         throwsA(
           isA<AiResponseException>()
@@ -157,7 +163,7 @@ void main() {
           initialBudget: kAiConnectionTestBudget,
           request: (budget) async {
             calls++;
-            return http.Response(_okBody('', finishReason: 'length'), 200);
+            return _json(_okBody('', finishReason: 'length'), 200);
           },
         ),
         throwsA(isA<AiResponseException>()),

@@ -99,14 +99,14 @@ Future<AiChatCompletion> requestAiChatCompletion({
     final response = await request(budget).timeout(timeout);
 
     if (response.statusCode != 200) {
-      final message = _extractErrorMessage(response.body);
+      final message = _extractErrorMessage(response.bodyBytes);
       final text = message.isNotEmpty
           ? 'HTTP ${response.statusCode}：$message'
           : 'HTTP ${response.statusCode}';
       throw AiResponseException(text);
     }
 
-    final parsed = parseChatCompletionBody(response.body);
+    final parsed = parseChatCompletionBody(response.bodyBytes);
     final finishReason = parsed.finishReason;
     lastFinishReason = finishReason;
     final content = parsed.content;
@@ -141,10 +141,13 @@ Future<AiChatCompletion> requestAiChatCompletion({
 
 /// 把响应 JSON 拆成 `content` 与 `finish_reason`。响应不是合法 JSON 或缺字段时
 /// 抛出 [AiResponseException]，而不是让调用方在解构 `late` 变量时崩掉。
-AiChatCompletion parseChatCompletionBody(String body) {
+///
+/// 入参用字节而不是 `response.body`：`package:http` 在没有 charset 的响应上会按
+/// latin1 解码，中文正文（和报错信息）会变成乱码；字节按 UTF-8 解码才正确。
+AiChatCompletion parseChatCompletionBody(List<int> bodyBytes) {
   final dynamic decoded;
   try {
-    decoded = jsonDecode(body);
+    decoded = jsonDecode(utf8.decode(bodyBytes, allowMalformed: true));
   } catch (_) {
     throw const AiResponseException('服务返回的内容不是合法 JSON');
   }
@@ -177,9 +180,9 @@ AiChatCompletion parseChatCompletionBody(String body) {
 }
 
 /// 从非 200 响应里提取可读的错误信息；解析不了就返回空串。
-String _extractErrorMessage(String body) {
+String _extractErrorMessage(List<int> bodyBytes) {
   try {
-    final decoded = jsonDecode(body);
+    final decoded = jsonDecode(utf8.decode(bodyBytes, allowMalformed: true));
     if (decoded is Map<String, dynamic>) {
       final error = decoded['error'];
       final fromError = error is Map<String, dynamic> ? error['message'] : null;
