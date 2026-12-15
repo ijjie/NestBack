@@ -135,6 +135,22 @@ class ImportExportService {
     // 旧实现按名字去重 + 单趟插入，会出现两个问题：
     // - 同名空间（例如两个父空间下各有一个“3-3”）被整支丢弃；
     // - 父节点在导出数组里排在子节点后面时，parentId 映射为 null，子空间变成根节点。
+    // 目标家庭自带 待整理(pending) / 回收站(recycle) / 垃圾桶(trash) 各一个；
+    // 导出文件里也带着这三个空间。若直接再插一份，家庭里就会出现两个 pending，
+    // 之后 `_importItems` 按 type 查待整理用的 `getSingleOrNull()` 会抛
+    // StateError: Too many elements —— 导入直接失败（而且在事务里，前功尽弃）。
+    // 这三个特殊空间按类型复用目标家庭已有的那一个，并登记映射，让导出里的
+    // 关联（物品的 spaceId、垃圾桶的 parentId）落到既有空间上。
+    final existingSpaces = await (_db.select(_db.spaces)
+          ..where((t) => t.houseId.equals(houseId)))
+        .get();
+    final existingByType = <String, String>{};
+    for (final e in existingSpaces) {
+      if (e.type == 'pending' || e.type == 'recycle' || e.type == 'trash') {
+        existingByType.putIfAbsent(e.type, () => e.id);
+      }
+    }
+
     final byOldId = <String, Map<String, dynamic>>{};
     final orderedIds = <String>[];
     for (final s in spacesData) {
@@ -142,12 +158,26 @@ class ImportExportService {
       if (byOldId.containsKey(oldId)) continue;
       byOldId[oldId] = s;
       orderedIds.add(oldId);
-      idMapping[oldId] = _uuid.v4();
+      final type = s['type'] as String? ?? '';
+      final existingId = existingByType[type];
+      if (existingId != null && !idMapping.containsKey(oldId)) {
+        // 特殊空间：映射到目标家庭已有的那一个，不再新建。
+        idMapping[oldId] = existingId;
+      } else {
+        idMapping[oldId] = _uuid.v4();
+      }
     }
 
+    // 一个旧 ID 映射到既有特殊空间时，它下面的子节点也要挂在既有空间下，
+    // 所以这里统一用 idMapping（而不是新生成的 id）来落地；但只有新建的空间才插入。
     for (final oldId in orderedIds) {
       final s = byOldId[oldId]!;
       final newId = idMapping[oldId]!;
+      final type = s['type'] as String? ?? '';
+      if (existingByType[type] == newId) {
+        // 复用既有特殊空间，跳过插入。
+        continue;
+      }
 
       String? mappedParentId;
       final parentId = s['parentId'] as String?;
@@ -366,10 +396,11 @@ class ImportExportService {
       String houseId, Map<String, String> idMapping, DateTime now) async {
     final itemsData = (data['items'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? [];
     
-    final pendingSpace = await (_db.select(_db.spaces)
+    final pendingSpaces = await (_db.select(_db.spaces)
           ..where((t) => t.houseId.equals(houseId) & t.type.equals('pending')))
-        .getSingleOrNull();
-    final pendingSpaceId = pendingSpace?.id ?? '';
+        .get();
+    // 兼容历史数据里可能重复的待整理：取第一条，绝不因为多出来一条就抛错。
+    final pendingSpaceId = pendingSpaces.isNotEmpty ? pendingSpaces.first.id : '';
 
     int itemCount = 0;
     int spaceCount = 0;
