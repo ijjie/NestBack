@@ -25,7 +25,7 @@ jobs:
       - name: deps
         run: flutter pub get
       - name: ai-request-test
-        run: flutter test test/ai_request_test.dart -r expanded || true
+        run: flutter test test/ai_request_test.dart -r expanded
       - name: build
         run: |
           set +e
