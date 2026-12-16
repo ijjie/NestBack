@@ -23,7 +23,7 @@ jobs:
           channel: stable
           cache: true
       - name: deps
-        run: flutter pub get --enforce-lockfile
+        run: flutter pub get
       - name: ai-request-test
         run: flutter test test/ai_request_test.dart -r expanded
       - name: build
