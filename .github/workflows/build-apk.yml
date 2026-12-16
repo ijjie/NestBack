@@ -36,6 +36,14 @@ jobs:
           echo "== build.log base64 chunks =="
           base64 -w 0 build.log | fold -w 600 | sed 's/^/CHUNK:/'
           exit $code
+      - name: report-build-errors
+        if: always()
+        run: |
+          if [ -f build.log ]; then
+            grep -n -E "Error:|error:|FAILURE|What went wrong|Could not|Exception" build.log | head -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
       - name: logdump
         if: always()
         uses: actions/upload-artifact@v4
